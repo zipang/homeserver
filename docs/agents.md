@@ -311,24 +311,45 @@ in the **user-global** config, so every project sees it without a NixOS rebuild:
         "minicpm-v-4.5": {
           "name": "MiniCPM-V 4.5 8B OCR (local)",
           "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
-          "limit": { "context": 4096, "output": 2048 }
+          "limit": { "context": 8192, "output": 2048 }
         },
         "paddleocr-vl-1.6": {
           "name": "PaddleOCR-VL 1.6 (local)",
+          // OCR-only model: it ignores the agent prompt and repeats itself.
+          // Kept for the llama-swap UI/API, hidden from /models.
+          "disabled": true,
           "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
-          "limit": { "context": 4096, "output": 2048 }
+          "limit": { "context": 8192, "output": 2048 }
         },
         "qwen2.5-vl-7b": {
           "name": "Qwen2.5-VL 7B OCR (local)",
           "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
-          "limit": { "context": 4096, "output": 2048 }
+          "limit": { "context": 8192, "output": 2048 }
         },
         "qwen3-vl-4b": {
           "name": "Qwen3-VL 4B OCR (local)",
           "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
-          "limit": { "context": 4096, "output": 2048 }
+          "limit": { "context": 8192, "output": 2048 }
         }
       }
+    }
+  },
+  "agents": {
+    "ocr": {
+      "description": "Transcribe text from an image with the local Qwen3-VL model",
+      "mode": "primary",
+      "model": "llama-swap/qwen3-vl-4b",
+      // A non-empty system prompt REPLACES OpenCode's base prompt for this
+      // agent, so the request stays small even on an 8k-context model.
+      "system": "You are an OCR and image-reading engine. Answer only from what is visible in the image. Output plain text, no preamble.",
+      "permissions": [
+        { "action": "read", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "webfetch", "resource": "*", "effect": "deny" },
+        { "action": "websearch", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
     }
   }
 }
@@ -344,10 +365,37 @@ OCR model (two of them without a projector), so their source files are listed in
 | --- | --- | --- | --- | --- |
 | `qwen3.5-4b-3d-coder` | 32 768 | ✅ | ✅ | Best local coding model, ~33 tok/s |
 | `qwen3.5-2b` | 8 192 | ✅ | ✅ | Small/fast, ~65 tok/s |
-| `minicpm-v-4.5` | 4 096 | ❌ | ✅ | OCR FR/EN, CPU-only |
-| `paddleocr-vl-1.6` | 4 096 | ❌ | ✅ | OCR documents |
-| `qwen2.5-vl-7b` | 4 096 | ❌ | ✅ | OCR FR/EN, CPU-only |
-| `qwen3-vl-4b` | 4 096 | ❌ | ✅ | OCR FR/EN, GPU |
+| `minicpm-v-4.5` | 8 192 | ❌ | ✅ | OCR FR/EN, CPU-only (~3 min cold) |
+| `paddleocr-vl-1.6` | 8 192 | ❌ | ✅ | **Hidden**: OCR-only, use `OCR:` through the API |
+| `qwen2.5-vl-7b` | 8 192 | ❌ | ✅ | OCR FR/EN, CPU-only (~1 min cold) |
+| `qwen3-vl-4b` | 8 192 | ❌ | ✅ | OCR FR/EN, GPU |
+
+**Minimum context is 8 192.** OpenCode's system prompt plus tool definitions is
+already ~3 000 tokens: with a 4 096-token window the first question overflows,
+llama-server answers `400`, and OpenCode fails with `The compaction request
+cannot be reduced further without losing the latest exchange or checkpoint`.
+The curated OCR fragments therefore run at `--ctx-size 8192` (qwen3-vl-4b adds
+`-ctk q8_0 -ctv q8_0` to keep its KV cache inside 4 GiB of VRAM).
+
+**There is no per-model way to drop the base prompt**, but an agent's `system`
+value *replaces* it (see the `ocr` agent above). That is the supported way to
+give a small local model only the context it needs: the `ocr` agent sends one
+sentence instead of the full coding prompt, and denies every tool. Use it by
+selecting **ocr** in the agent picker and attaching the image, or:
+
+```bash
+opencode run --agent ocr -f facture.png "Transcribe the text in this image"
+```
+
+`paddleocr-vl-1.6` stays `disabled`: it is an OCR-only model that understands a
+bare `OCR:` prompt (it transcribes images perfectly through llama-swap's API)
+but repeats or garbles anything OpenCode adds to the conversation. It remains
+available in the llama-swap UI/API.
+
+An OCR **subagent** does not work: subagent prompts are text-only (no image
+attachment), and the local vision models do not reliably call the `read` tool
+to load an image path themselves. Attach the image to a primary `ocr` session
+instead.
 
 Constraints to keep in mind:
 
