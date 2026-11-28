@@ -9,7 +9,7 @@ umask 022
 #   migrate-llms.sh [--dry-run] [--fix] [--yes]
 #
 #   --dry-run  show what would be moved and which fragments are stale
-#   --fix      move stale fragments aside, re-seed the Nix ones, re-scan
+#   --fix      rewrite the stale paths in place (backup first), re-scan
 #   --yes      do not ask for confirmation (for non-interactive runs)
 #
 # Overridable variables: LLAMA_ROOT_DIR (default /share/Skylab/LLMS).
@@ -169,26 +169,33 @@ else
   done
 
   if $fix; then
-    echo "🔧 moving stale fragments aside and re-seeding the Nix ones"
-    if $dry_run; then
-      say "would remove those fragments and run: sudo systemd-tmpfiles --create"
-    else
-      for entry in "${stale[@]}"; do
-        frag="$CONF_DIR/${entry%%|*}"
-        [[ -e "$frag" ]] || continue
-        mv -f "$frag" "$BACKUP_DIR/"
-        say "moved aside: $(basename "$frag")"
-      done
-      sudo systemd-tmpfiles --create
-      if $scan_available; then
-        scan --verbose
+    echo "🔧 rewriting stale paths to their new location under text/"
+    for entry in "${stale[@]}"; do
+      frag="$CONF_DIR/${entry%%|*}"
+      old_path="${entry#*|}"
+      base="$(basename "$old_path")"
+      new_path="$TEXT_DIR/$base"
+      [[ -e "$frag" ]] || continue
+      if [[ ! -e "$new_path" ]]; then
+        say "⚠️  cannot remap $old_path (no $base in text/) - edit $(basename "$frag") by hand"
+        continue
       fi
-      find_stale
+      if $dry_run; then
+        say "would rewrite $(basename "$frag"): $base"
+      else
+        escaped="${old_path//./\\.}"
+        sed -i "s|$escaped|$new_path|g" "$frag"
+        say "rewrote $(basename "$frag"): $base"
+      fi
+    done
+    if ! $dry_run && $scan_available; then
+      scan --verbose
     fi
+    find_stale
   else
     echo
-    echo "   Re-run with --fix to move the stale fragments aside and let"
-    echo "   'sudo systemd-tmpfiles --create' recreate the Nix-seeded ones."
+    echo "   Re-run with --fix to rewrite those paths in place (a backup of"
+    echo "   llama-swap.d/ is taken first)."
   fi
 fi
 

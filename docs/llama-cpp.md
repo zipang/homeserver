@@ -421,10 +421,11 @@ migrate-llms.sh --dry-run     # what would move, which paths are stale
 migrate-llms.sh --fix         # move + backup + re-seed + re-scan + validate
 ```
 
-It never overwrites a model: a name collision with a different file aborts. The
-old `llama-swap.d/` is archived under `LLMS/.backup/` before anything is
-rewritten, and stale Nix-seeded fragments are moved aside so
-`systemd-tmpfiles --create` can recreate them with the `text/` paths.
+It never overwrites a model: a name collision with a different file aborts.
+`llama-swap.d/` is archived under `LLMS/.backup/` first, then every fragment
+pointing at `/share/Skylab/LLMS/<model>` is rewritten in place to
+`/share/Skylab/LLMS/text/<model>` (curated and hand-written fragments included).
+A path whose file is not in `text/` is reported and left untouched.
 
 ### Downloading models
 

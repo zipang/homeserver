@@ -117,8 +117,7 @@ the Vulkan/RADV stack we already run.
 
 ### Pending manual steps on SKYLAB
 1. Run the migration helper (moves `*.gguf` into `text/`, backs up the
-   fragments, rewrites the auto ones, moves stale Nix-seeded fragments aside
-   and re-seeds them):
+   fragments, rewrites every stale path in place, re-scans and validates):
 
    ```bash
    migrate-llms.sh --fix

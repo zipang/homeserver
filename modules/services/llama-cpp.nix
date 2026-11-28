@@ -113,7 +113,6 @@ in
     "d ${configDir} 2775 zipang users -"
     "C ${configDir}/00-globals.yaml 0664 root users - ${globalsSeed}"
     "C ${configDir}/qwen3.5-2b.yaml 0664 root users - ${defaultModelSeed}"
-    "d ${modelsDir}/.cache/huggingface 2775 zipang users -"
   ];
 
   users.groups.llama-swap = { };

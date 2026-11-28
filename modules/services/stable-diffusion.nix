@@ -112,7 +112,6 @@ in
     "d ${modelsDir}/vae 2775 zipang users -"
     "d ${modelsDir}/loras 2775 zipang users -"
     "d ${modelsDir}/recipes 2775 zipang users -"
-    "d ${modelsDir}/.cache/huggingface 2775 zipang users -"
   ];
 
   # Mesa/RADV driver and Vulkan ICDs under /run/opengl-driver. Already enabled
