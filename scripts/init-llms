@@ -16,7 +16,7 @@ umask 022
 # LLAMA_DEFAULT_FILE, LLAMA_DEFAULT_MMPROJ, LLAMA_OWNER, LLAMA_GROUP.
 # The model and mmproj paths must match modules/services/llama-cpp.nix.
 
-LLAMA_MODELS_DIR="${LLAMA_MODELS_DIR:-/share/Skylab/LLMS}"
+LLAMA_MODELS_DIR="${LLAMA_MODELS_DIR:-/share/Skylab/LLMS/text}"
 LLAMA_DEFAULT_REPO="${LLAMA_DEFAULT_REPO:-unsloth/Qwen3.5-2B-GGUF}"
 LLAMA_DEFAULT_FILE="${LLAMA_DEFAULT_FILE:-Qwen3.5-2B-Q4_K_M.gguf}"
 LLAMA_DEFAULT_MMPROJ="${LLAMA_DEFAULT_MMPROJ-mmproj-F16.gguf}"
@@ -58,10 +58,11 @@ else
 fi
 
 # 2. Warn (but do not fail) if the MEDIAS subvolume is not mounted: files
-#    would silently land on the root filesystem instead.
+#    would silently land on the root filesystem instead. `--target` resolves
+#    the closest covering mount, so this works for the nested text/ subtree.
 mounted_target="$(findmnt -n -o TARGET --target "$LLAMA_MODELS_DIR" 2>/dev/null || true)"
-if [[ "$mounted_target" != "$LLAMA_MODELS_DIR" ]]; then
-  echo "⚠️  $LLAMA_MODELS_DIR is not a mountpoint (MEDIAS/@llms is probably not mounted)."
+if [[ -z "$mounted_target" || "$mounted_target" == "/" ]]; then
+  echo "⚠️  no dedicated mount covers $LLAMA_MODELS_DIR (MEDIAS/@llms is probably not mounted)."
   echo "    Models would land on the root filesystem."
   echo "    See docs/llama-cpp.md (one-time creation) and re-run after the rebuild."
   if [[ -t 0 ]]; then

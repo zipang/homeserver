@@ -8,8 +8,8 @@ directory (llama-swap merges every *.yaml found there).
 
 Layout (all overridable through environment variables):
 
-    $LLAMA_MODELS_DIR   /share/Skylab/LLMS            GGUF files
-    $LLAMA_CONFIG_DIR   $LLAMA_MODELS_DIR/llama-swap.d  YAML fragments
+    $LLAMA_MODELS_DIR   /share/Skylab/LLMS/text        GGUF files
+    $LLAMA_CONFIG_DIR   /share/Skylab/LLMS/llama-swap.d  YAML fragments
     $LLAMA_SERVER       /run/current-system/sw/bin/llama-server
 
 Usage:
@@ -32,9 +32,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-MODELS_DIR = Path(os.environ.get("LLAMA_MODELS_DIR", "/share/Skylab/LLMS"))
+MODELS_DIR = Path(os.environ.get("LLAMA_MODELS_DIR", "/share/Skylab/LLMS/text"))
 CONFIG_DIR = Path(
-    os.environ.get("LLAMA_CONFIG_DIR", str(MODELS_DIR / "llama-swap.d"))
+    os.environ.get("LLAMA_CONFIG_DIR", str(MODELS_DIR.parent / "llama-swap.d"))
 )
 SERVER = os.environ.get("LLAMA_SERVER", "/run/current-system/sw/bin/llama-server")
 OWNER = os.environ.get("LLAMA_OWNER", "zipang")
@@ -412,9 +412,17 @@ def cmd_scan(force: bool, dry_run: bool) -> int:
                         f"{path.name}: same model ID as {current} ({mid}); "
                         "use `llama-register --id` for a second quantization"
                     )
-                else:
+                    continue
+                try:
+                    body = target.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    body = ""
+                if str(path) in body:
                     debug(f"{mid}: already registered ({target.name})")
-                continue
+                    continue
+                # The model file moved (e.g. LLMS/ -> LLMS/text/): rewrite
+                # the fragment with its current absolute path.
+                log(f"{mid}: path changed, updating {target.name}")
 
         mmproj = pick_mmproj(path, projectors)
         arch = meta.get("general.architecture")

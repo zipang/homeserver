@@ -41,14 +41,19 @@ The home server
 
 ```
 Host: SKYLAB
-Model: Mini PC Intel NUC Hades (NUC8i7HVK)
+Model: Mini PC Intel NUC Hades (NUC8i7HVK / J71485-602)
 CPU: Intel Core i7-8809G (8) @ 8.30 GHz
-GPU 1: Intel HD Graphics 630 @ 1.10 GHz 
-GPU 2: AMD Radeon RX Vega M GH Graphics @ 0.23 GHz
+GPU 1: AMD Radeon RX Vega M GH Graphics (discrete)
+GPU 2: Intel HD Graphics 630 @ 1.10 GHz (integrated)
 OS: NixOS 25.11 (Xantusia) x86_64
-Kernel: Linux 6.12.64
-Memory: 1 x 16GiB SODIMM DDR4 Synchronous Unbuffered 2400 MHz (0.4 ns)
+Kernel: Linux 6.12.93
+Memory: 32 GiB (2 x 16 GiB SODIMM DDR4-2800, dual channel, 31.27 GiB usable) + 16 GiB swap
+Local IP: 192.168.1.139/24
+Locale: en_US.UTF-8
 ```
+
+*(Refresh this block with `fastfetch` on SKYLAB whenever the hardware changes;
+the agent has no access to the live system and relies on it.)*
 
 ## TODO list (to keep updated)
 
@@ -68,6 +73,7 @@ Memory: 1 x 16GiB SODIMM DDR4 Synchronous Unbuffered 2400 MHz (0.4 ns)
 * [x] `jellyfin` to stream music and local movies
 * [x] `av1-converter` to re-encode legacy media to modern AV1
 * [ ] `opencode` and `pi` agent harnesses, reachable remotely via an Orca SSH target
+* [ ] `stable-diffusion` (sd-server) local image generation service
 * [ ] `home-assistant` to control the connected hardware in the home (cameras, sensors, lights...)
 
 ## Documentation

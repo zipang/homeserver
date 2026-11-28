@@ -16,7 +16,7 @@ umask 022
 # Registration is delegated to `llama-scan`, which writes one YAML fragment
 # per model into /share/Skylab/LLMS/llama-swap.d (watched by llama-swap).
 
-LLAMA_MODELS_DIR="${LLAMA_MODELS_DIR:-/share/Skylab/LLMS}"
+LLAMA_MODELS_DIR="${LLAMA_MODELS_DIR:-/share/Skylab/LLMS/text}"
 LLAMA_OWNER="${LLAMA_OWNER:-zipang}"
 LLAMA_GROUP="${LLAMA_GROUP:-users}"
 

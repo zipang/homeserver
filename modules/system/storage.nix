@@ -41,6 +41,10 @@ in
   # It is mounted directly under the NFS export root, so `crossmnt` in
   # modules/services/nfs.nix publishes it as /share/Skylab/LLMS with no
   # extra export entry.
+  #
+  # One volume for every kind of model, split by modality:
+  #   LLMS/text/    llama.cpp GGUF (modules/services/llama-cpp.nix)
+  #   LLMS/images/  diffusion models (modules/services/stable-diffusion.nix)
   fileSystems."/share/Skylab/LLMS" = {
     device = mediasDevice;
     fsType = "btrfs";

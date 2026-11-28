@@ -3,15 +3,21 @@
 let
   # Shared model library on the MEDIAS drive (btrfs subvolume @llms, see
   # modules/system/storage.nix). NFS publishes it as /share/Skylab/LLMS, so
-  # both the models and the llama-swap configuration are editable from any
-  # machine on the LAN, and they survive a NixOS reinstall.
-  modelsDir = "/share/Skylab/LLMS";
+  # models and the llama-swap configuration are editable from any machine on
+  # the LAN, and they survive a NixOS reinstall.
+  #
+  # One volume for every kind of model:
+  #   LLMS/text/        GGUF checkpoints + projectors (this module)
+  #   LLMS/images/      diffusion models (modules/services/stable-diffusion.nix)
+  #   LLMS/llama-swap.d llama-swap configuration fragments
+  rootDir = "/share/Skylab/LLMS";
+  modelsDir = "${rootDir}/text";
 
   # llama-swap merges every *.yaml found here (no scan of the models itself).
   # `llama-scan` auto-registers new GGUF files, `llama-register` does it by
   # hand. One file per model: no shared file to corrupt, and dropping a file
   # is enough to add/remove a model (llama-swap polls the directory every 2 s).
-  configDir = "${modelsDir}/llama-swap.d";
+  configDir = "${rootDir}/llama-swap.d";
 
   llamaServer = "${pkgs-unstable.llama-cpp-vulkan}/bin/llama-server";
 
@@ -47,7 +53,7 @@ in
     after = [ "network.target" "llama-scan.service" ];
     wants = [ "llama-scan.service" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.RequiresMountsFor = [ modelsDir ];
+    unitConfig.RequiresMountsFor = [ rootDir ];
 
     serviceConfig = {
       Type = "simple";
@@ -81,8 +87,9 @@ in
   # every 2 minutes, so a file copied over NFS/SMB shows up on its own.
   systemd.services.llama-scan = {
     description = "Register GGUF models in llama-swap's config directory";
-    unitConfig.RequiresMountsFor = [ modelsDir ];
+    unitConfig.RequiresMountsFor = [ rootDir ];
     path = [ pkgs-unstable.llama-swap ]; # enables `llama-swap --validate`
+    environment.LLAMA_MODELS_DIR = modelsDir;
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${pkgs.python3}/bin/python3 ${../../scripts/llama-scan}";
@@ -102,6 +109,7 @@ in
   # local edits (ctx size, extra models) survive reboots and rebuilds.
   systemd.tmpfiles.rules = [
     "d /var/lib/llama-swap 2775 llama-swap users -"
+    "d ${modelsDir} 2775 zipang users -"
     "d ${configDir} 2775 zipang users -"
     "C ${configDir}/00-globals.yaml 0664 root users - ${globalsSeed}"
     "C ${configDir}/qwen3.5-2b.yaml 0664 root users - ${defaultModelSeed}"

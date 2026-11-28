@@ -19,11 +19,11 @@ client ──https──> nginx ──> llama-swap 127.0.0.1:9931
 - Each model is a `llama-server` child on an automatically assigned loopback
   port (`${PORT}`, starting at 10001). Only one model is loaded at a time
   (4 GiB of VRAM on the Vega M GH); `globalTTL` unloads it after 15 min idle.
-- Models are GGUF files in `/share/Skylab/LLMS` (MEDIAS subvolume, shared over
-  NFS). The default is **Qwen3.5-2B**, vision-capable. Any new `.gguf` dropped
-  in that directory is **registered automatically** by `llama-scan` (see
-  [Automatic registration](#automatic-registration-llama-scan)); its llama-swap
-  declaration lives in `/share/Skylab/LLMS/llama-swap.d/`.
+- Models are GGUF files in `/share/Skylab/LLMS/text` (MEDIAS subvolume, shared
+  over NFS). The default is **Qwen3.5-2B**, vision-capable. Any new `.gguf`
+  dropped in that directory is **registered automatically** by `llama-scan`
+  (see [Automatic registration](#automatic-registration-llama-scan)); its
+  llama-swap declaration lives in `/share/Skylab/LLMS/llama-swap.d/`.
 
 Configured in **`modules/services/llama-cpp.nix`**. The NixOS *module* is from
 `nixos-25.11`; the *packages* (`llama-cpp-vulkan`, `llama-swap`) come from
@@ -64,6 +64,122 @@ generation of hardware.
 Vulkan ICD JSON files under `/run/opengl-driver`, which the (unwrapped)
 `llama-server` binary discovers at runtime.
 
+## Models evaluated and rejected
+
+The 4 GiB budget is the hard constraint of this service: a model only makes
+sense here when its **weights *and* its KV cache** fit in VRAM, otherwise every
+token is streamed from system RAM and throughput collapses. The two candidates
+below were checked against the real file sizes and against the llama.cpp
+support that exists in `nixpkgs-unstable` today.
+
+### Inkling 2 Mini (26B MoE, vision) — does not fit, and cannot load yet
+
+| Property | Value |
+| --- | --- |
+| Upstream repo | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (released 2026-11-20) |
+| GGUF repo | [`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) |
+| Task | `image-text-to-text` — text + images in, text out |
+| Parameters | 26.2B total, **3.4B active** (5.4B effective per token) |
+| Architecture | `inkling2` — 24 layers, sparse MoE (8 of 128 experts), the middle 12 layers looped 3× |
+| Context | 1,048,576 tokens native |
+| License | Apache-2.0 |
+| Smallest quant | `UD-IQ1_S` **7.76 GB** (2-bit average) |
+| Vision projector | `mmproj-F16.gguf` **0.64 GB** |
+| Vendor hardware target | 32 GB+ VRAM/RAM (DGX Spark, 32 GB Apple silicon) |
+
+Every quant is far above 4 GiB, so there is no quant to "pick":
+
+| Quant | Size | Peak fit |
+| --- | --- | --- |
+| `UD-IQ1_S` | 7.76 GB | 1.8× VRAM |
+| `UD-IQ1_M` / `UD-IQ2_XXS` | 8.02 / 8.49 GB | no |
+| `UD-Q2_K_XL` / `UD-IQ3_XXS` | 9.14 / 11.66 GB | no |
+| `UD-Q3_K_XL` … `UD-Q8_K_XL` | 13.6 … 22.9 GB | no |
+
+Three blockers, in order of severity:
+
+1. **VRAM.** Every quant is far above the 4 GiB of the Vega M GH, so none can be
+   served entirely on the GPU. With **32 GiB of system RAM** the 4-bit quants
+   (17.6 GB) now fit in RAM, so the 1-bit quality compromise is no longer
+   required — see the hybrid route below.
+2. **Architecture support.** `inkling2` only landed in llama.cpp on
+   2026-11-20 ([`ggml#32694`](https://github.com/ggml-org/llama.cpp/pull/32694)).
+   `nixpkgs-unstable` shipped build **b12359** at the time of writing, which
+   predates it, so `llama-server` fails with `unknown model architecture:
+   inkling2`. Re-check with `llama-server --version` after `update-nix`.
+3. **Quant layout.** The GGUFs at the root of the repo use Unsloth's own
+   "looped" layout and produce **gibberish** in mainline llama.cpp. Only the
+   files under `Mainline_Support/` (extension `.gguf_file`, to be renamed) work
+   with stock llama.cpp, and only from a build that includes
+   [`ggml#32704`](https://github.com/ggml-org/llama.cpp/pull/32704) (merged
+   2026-11-21), since the 2nd and 3rd loop passes otherwise lose the per-expert
+   NVFP4 scales (perplexity ~130 instead of 7.65).
+
+The viable route on SKYLAB is the MoE hybrid: keep the expert matrices in
+system RAM and offload only attention, KV cache and `mmproj` to the GPU:
+
+```bash
+llama-server -m Inkling-2-Mini-UD-Q4_K_XL.gguf --mmproj mmproj-F16.gguf \
+  --ctx-size 4096 --jinja --n-gpu-layers 999 --cpu-moe \
+  --temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0
+```
+
+`--cpu-moe` (alias `-cmoe`) is the documented way to run large MoE models on
+small cards. 17.6 GB of experts plus the projector leaves roughly 14 GB of the
+32 GiB for the OS, the KV cache (quantize it: `-ctk q8_0 -ctv q8_0`) and the
+loop's 48 cache slots. Expect **single-digit tokens per second** (5.4B effective
+parameters per token, 48 layer evaluations) and a painful prompt prefill. Memory
+bandwidth is dual-channel DDR4-2400 (2 × 16 GiB, ~38 GB/s theoretical, since the
+i7-8809G caps the 2800 MT/s modules at 2400), so decoding is bandwidth-bound but
+not crippled.
+
+This route needs **llama.cpp ≥ b12635**: before
+[`ggml#32807`](https://github.com/ggml-org/llama.cpp/pull/32807) (2026-11-22),
+CPU-offloaded experts of the loop layers produced repetitive garbage on long
+prompts ([`ggml#32755`](https://github.com/ggml-org/llama.cpp/issues/32755)).
+Two side notes:
+
+- NVFP4 tensors do work on Vulkan without OCP-FP4 hardware: `ggml-vulkan.cpp`
+  falls back to a `ue4m3_fp32_lut[256]` lookup table when the device lacks
+  `ocp_fp4`. Vega 12 has no FP4 units, so this is a slow, unvalidated path.
+- `llama-scan` would register the root file with `--n-gpu-layers 999` and OOM.
+  It has to be listed in `llama-swap.d/.llama-ignore` and registered by hand
+  with `llama-register` and a custom fragment.
+
+**Revisit when** `nixpkgs-unstable` ships a `llama-cpp` build newer than
+`b12589` (i.e. with `#32694` and `#32704`) **and** there is a reason to accept
+single-digit tok/s — or when the server is upgraded to a GPU with 16 GB+ of
+VRAM, which is the realistic target for this model family.
+
+### MiniMax-H3-Image — a diffusion model, not an LLM
+
+[`unsloth/MiniMax-H3-Image-GGUF`](https://huggingface.co/unsloth/MiniMax-H3-Image-GGUF)
+is a 33.1B text-to-image / image-editing **diffusion transformer** (arch
+`hyvid`). It is GGUF, but it is **not a llama.cpp model**: it is served by
+[`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp)
+(`sd-cli`), so llama-server, llama-swap and the whole pipeline on this page do
+not apply. Its memory numbers put it far outside SKYLAB anyway:
+
+| Component | Smallest / used | Notes |
+| --- | --- | --- |
+| DiT (`Q2_K`) | 7.75 GB | 9.4 GiB peak VRAM at 1024×1024 |
+| DiT (`UD-Q4_K_XL`, recommended) | 13.61 GB | 14.8 GiB peak VRAM on an A100 |
+| Text encoder (Qwen3-VL-32B, `Q2_K_M`) | 13.10 GB | required, smallest published quant |
+| VAE | 2.34 GB | FP32 |
+
+That is **~23 GB of weights for the cheapest usable setup**: it does not fit the
+4 GiB of VRAM (the DiT alone peaks at 9.4 GiB at 1024×1024), and on 32 GiB of
+RAM only ~9 GB would be left for the OS and the activations.
+It is also distilled to exactly 6 steps with no CFG, and the vendor's reference
+timings assume a 24 GB L4 (~1.2 s/step) — a pure-CPU run is quoted at ~47 s per
+512×512 image on 16 threads, well above this CPU's budget. For the record, the
+software is *not* the blocker: `nixpkgs-unstable`'s `stable-diffusion-cpp`
+(`master-1104`, 2026-11-14) already includes MiniMax-H3 support
+([`leejet#2324`](https://github.com/leejet/stable-diffusion.cpp/pull/2324),
+merged 2026-11-10); the memory footprint is. Conclusion: out of scope for this
+machine. See [stable-diffusion](./stable-diffusion.md) for the image service we
+do run instead (SD 1.5 on Vulkan).
+
 ## Configuration Reference
 
 * llama-swap upstream: <https://github.com/mostlygeek/llama-swap> · [`config.example.yaml`](https://github.com/mostlygeek/llama-swap/blob/main/docs/config.example.yaml)
@@ -81,15 +197,21 @@ Vulkan ICD JSON files under `/run/opengl-driver`, which the (unwrapped)
 let
   # Shared model library on the MEDIAS drive (btrfs subvolume @llms, see
   # modules/system/storage.nix). NFS publishes it as /share/Skylab/LLMS, so
-  # both the models and the llama-swap configuration are editable from any
-  # machine on the LAN, and they survive a NixOS reinstall.
-  modelsDir = "/share/Skylab/LLMS";
+  # models and the llama-swap configuration are editable from any machine on
+  # the LAN, and they survive a NixOS reinstall.
+  #
+  # One volume for every kind of model:
+  #   LLMS/text/        GGUF checkpoints + projectors (this module)
+  #   LLMS/images/      diffusion models (modules/services/stable-diffusion.nix)
+  #   LLMS/llama-swap.d llama-swap configuration fragments
+  rootDir = "/share/Skylab/LLMS";
+  modelsDir = "${rootDir}/text";
 
   # llama-swap merges every *.yaml found here (no scan of the models itself).
   # `llama-scan` auto-registers new GGUF files, `llama-register` does it by
   # hand. One file per model: no shared file to corrupt, and dropping a file
   # is enough to add/remove a model (llama-swap polls the directory every 2 s).
-  configDir = "${modelsDir}/llama-swap.d";
+  configDir = "${rootDir}/llama-swap.d";
 
   llamaServer = "${pkgs-unstable.llama-cpp-vulkan}/bin/llama-server";
 
@@ -125,7 +247,7 @@ in
     after = [ "network.target" "llama-scan.service" ];
     wants = [ "llama-scan.service" ];
     wantedBy = [ "multi-user.target" ];
-    unitConfig.RequiresMountsFor = [ modelsDir ];
+    unitConfig.RequiresMountsFor = [ rootDir ];
 
     serviceConfig = {
       Type = "simple";
@@ -159,8 +281,9 @@ in
   # every 2 minutes, so a file copied over NFS/SMB shows up on its own.
   systemd.services.llama-scan = {
     description = "Register GGUF models in llama-swap's config directory";
-    unitConfig.RequiresMountsFor = [ modelsDir ];
+    unitConfig.RequiresMountsFor = [ rootDir ];
     path = [ pkgs-unstable.llama-swap ]; # enables `llama-swap --validate`
+    environment.LLAMA_MODELS_DIR = modelsDir;
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${pkgs.python3}/bin/python3 ${../../scripts/llama-scan}";
@@ -180,6 +303,7 @@ in
   # local edits (ctx size, extra models) survive reboots and rebuilds.
   systemd.tmpfiles.rules = [
     "d /var/lib/llama-swap 2775 llama-swap users -"
+    "d ${modelsDir} 2775 zipang users -"
     "d ${configDir} 2775 zipang users -"
     "C ${configDir}/00-globals.yaml 0664 root users - ${globalsSeed}"
     "C ${configDir}/qwen3.5-2b.yaml 0664 root users - ${defaultModelSeed}"
@@ -245,7 +369,7 @@ in
 
 ### Where models live
 
-Models are plain `.gguf` files stored in the shared library
+Models are plain `.gguf` files stored in the shared model volume
 **`/share/Skylab/LLMS/`**: a dedicated Btrfs subvolume (`@llms`) on the
 **MEDIAS** drive, mounted by `modules/system/storage.nix`:
 
@@ -261,6 +385,16 @@ Because `/share/Skylab` is exported over NFS with `crossmnt`, the subvolume is
 automatically published to the LAN as `/share/Skylab/LLMS`. The directory is
 `2775 zipang:users` (setgid) and `llama-swap` is a member of `users`.
 
+The volume holds every kind of model, split by modality — text models are in
+`text/`, image models in `images/` (see [stable-diffusion](./stable-diffusion.md)):
+
+```
+/share/Skylab/LLMS/
+├── text/            GGUF checkpoints + vision projectors (llama.cpp)
+├── images/          diffusion checkpoints, VAEs, encoders (sd-server)
+└── llama-swap.d/    llama-swap configuration fragments
+```
+
 #### One-time creation on SKYLAB
 
 The subvolume is not created by Nix:
@@ -273,6 +407,24 @@ sudo umount /mnt/medias
 sudo nixos-rebuild switch --flake path:.#SKYLAB
 init-llms
 ```
+
+`LLMS/text/`, `LLMS/images/` and the llama-swap config directory are created by
+`tmpfiles` on the first activation.
+
+#### Migrating an existing volume to the `text/` split
+
+The models used to sit directly under `/share/Skylab/LLMS/`. After deploying the
+new layout, `migrate-llms.sh` moves them and repairs the fragments:
+
+```bash
+migrate-llms.sh --dry-run     # what would move, which paths are stale
+migrate-llms.sh --fix         # move + backup + re-seed + re-scan + validate
+```
+
+It never overwrites a model: a name collision with a different file aborts. The
+old `llama-swap.d/` is archived under `LLMS/.backup/` before anything is
+rewritten, and stale Nix-seeded fragments are moved aside so
+`systemd-tmpfiles --create` can recreate them with the `text/` paths.
 
 ### Downloading models
 
@@ -299,7 +451,7 @@ llama-download bartowski/Qwen2.5-7B-Instruct-GGUF \
   Qwen2.5-7B-Instruct-Q4_K_M.gguf
 ```
 
-It downloads into `LLAMA_MODELS_DIR` (default `/share/Skylab/LLMS`), fixes
+It downloads into `LLAMA_MODELS_DIR` (default `/share/Skylab/LLMS/text`), fixes
 ownership/permissions, then runs `llama-scan`, which **registers the new model
 automatically**. Run it as `zipang`; it fails with a clear error if the
 directory is not writable.
@@ -318,10 +470,12 @@ The configuration is a **directory of YAML fragments**, not a single file:
 
 ```
 /share/Skylab/LLMS/
-├── Qwen3.5-2B-Q4_K_M.gguf
-├── Qwen3.5-4B-3D-Coder-Q4_K_M.gguf
-├── mmproj-F16.gguf
-├── mmproj-Qwen3.5-4B-BF16.gguf
+├── text/
+│   ├── Qwen3.5-2B-Q4_K_M.gguf
+│   ├── Qwen3.5-4B-3D-Coder-Q4_K_M.gguf
+│   ├── mmproj-F16.gguf
+│   └── mmproj-Qwen3.5-4B-BF16.gguf
+├── images/                          # stable-diffusion.cpp (see its page)
 └── llama-swap.d/
     ├── 00-globals.yaml                 # seeded by Nix
     ├── qwen3.5-2b.yaml                 # seeded by Nix (curated default)
@@ -350,9 +504,9 @@ models:
     cmd: |
       /run/current-system/sw/bin/llama-server
       --host 127.0.0.1 --port ${PORT}
-      -m /share/Skylab/LLMS/Qwen3.5-4B-3D-Coder-Q4_K_M.gguf
+      -m /share/Skylab/LLMS/text/Qwen3.5-4B-3D-Coder-Q4_K_M.gguf
       --ctx-size 4096 --n-gpu-layers 999 --jinja
-      --mmproj /share/Skylab/LLMS/mmproj-Qwen3.5-4B-BF16.gguf
+      --mmproj /share/Skylab/LLMS/text/mmproj-Qwen3.5-4B-BF16.gguf
 ```
 
 - the key (`qwen3.5-4b-3d-coder`) is the **model ID** used by API clients;
@@ -569,7 +723,7 @@ hooks:
 
 Inference is compute-bound, so storage speed only matters for cold starts and
 model swaps. llama.cpp `mmap`s the GGUF; after the first load it lives in the
-page cache (16 GiB RAM covers one 2–8 GB model). A HDD is fine for a library of
+page cache (32 GiB of RAM holds several 2–8 GB models). A HDD is fine for a library of
 models; an SSD helps when you swap often. Do not put the service's models on
 NFS/SMB.
 
@@ -577,7 +731,7 @@ NFS/SMB.
 
 `hf` defaults to `~/.cache/huggingface/hub` when you omit `--local-dir`. That
 cache is personal and not what llama-swap reads. Always download through the
-scripts (or pass `--local-dir /share/Skylab/LLMS`).
+scripts (or pass `--local-dir /share/Skylab/LLMS/text`).
 
 ### GPU access for your own user
 
@@ -619,8 +773,9 @@ causes:
   quantization.
 
 ```bash
-sudo -u llama-swap test -r /share/Skylab/LLMS/<file>.gguf && echo OK
+sudo -u llama-swap test -r /share/Skylab/LLMS/text/<file>.gguf && echo OK
 ls -ld /share/Skylab/LLMS          # expect drwxrwsr-x zipang users
+ls -ld /share/Skylab/LLMS/text     # same, models live one level down
 findmnt /share/Skylab/LLMS
 ```
 
@@ -649,7 +804,7 @@ llama-scan --dry-run -v          # what llama-scan sees and why it skips
 systemctl status llama-scan.timer
 journalctl -u llama-scan.service -n 20 --no-pager
 llama-scan list                  # registered IDs
-head -c 4 /share/Skylab/LLMS/<file>.gguf   # must be "GGUF"
+head -c 4 /share/Skylab/LLMS/text/<file>.gguf   # must be "GGUF"
 ```
 
 Usual causes: the download is still `.incomplete`, the file is listed in
