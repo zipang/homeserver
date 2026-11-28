@@ -49,7 +49,8 @@ Configured in **`modules/services/llama-cpp.nix`**. The NixOS *module* is from
 Because the vision tower is a separate `mmproj` in llama.cpp (even though the
 upstream model is unified), the model command loads **both** files.
 
-Related pages: [Jellyfin](./jellyfin.md), [Monitoring](./monitoring.md).
+Related pages: [Jellyfin](./jellyfin.md), [Monitoring](./monitoring.md),
+[OpenCode & Pi agents](./agents.md#4-local-llamacpp-provider-llama-swap).
 
 ### Why Vulkan and not ROCm?
 
@@ -479,10 +480,19 @@ The configuration is a **directory of YAML fragments**, not a single file:
 ├── images/                          # stable-diffusion.cpp (see its page)
 └── llama-swap.d/
     ├── 00-globals.yaml                 # seeded by Nix
+    ├── .llama-ignore                   # files excluded from auto-registration
     ├── qwen3.5-2b.yaml                 # seeded by Nix (curated default)
-    ├── auto-qwen3.5-4b-3d-coder.yaml   # written by llama-scan
-    └── mistral-7b-instruct.yaml        # written by llama-register
+    ├── qwen3.5-4b-3d-coder.yaml        # written by llama-register
+    ├── ocr-minicpm-v-4.5.yaml          # curated OCR fragments
+    ├── ocr-paddleocr-vl-1.6.yaml
+    ├── ocr-qwen2.5-vl-7b.yaml
+    └── ocr-qwen3-vl-4b.yaml
 ```
+
+The four OCR GGUFs are listed in `.llama-ignore`: they already have curated
+fragments under a different model ID, so `llama-scan` would otherwise register
+a second, broken copy of each one (see
+[Manual registration](#manual-registration-llama-register)).
 
 `llama-swap` is started with `--config-dir` and **merges every `*.yaml` file**
 found there (in filename order). One file per model means there is no single
@@ -493,8 +503,9 @@ or NFS, and preserved across a NixOS reinstall.
 | --- | --- | --- |
 | `00-globals.yaml` | Nix (`tmpfiles C`) | seeded once, never overwritten |
 | `qwen3.5-2b.yaml` | Nix (`tmpfiles C`) | curated default, seeded once |
-| `auto-<id>.yaml` | `llama-scan` | created for new files, removed when the GGUF disappears |
+| `auto-<id>.yaml` | `llama-scan` | created for new files, removed when the GGUF disappears or the same ID is declared by another fragment |
 | `<id>.yaml` | you / `llama-register` | never touched by `llama-scan` |
+| `.llama-ignore` | you | filenames/globs skipped by `llama-scan` (one per line) |
 
 A fragment looks like this:
 
@@ -565,6 +576,11 @@ listed in `llama-swap.d/.llama-ignore`, one glob per line:
 *.incomplete
 Mistral-*.gguf
 ```
+
+Note: `llama-scan` ignores these files completely, but it only **prunes** an
+`auto-*.yaml` whose source file is missing or whose model ID is declared
+elsewhere. Adding a model to `.llama-ignore` therefore requires deleting its
+existing `auto-*.yaml` by hand.
 
 ### Manual registration (`llama-register`)
 

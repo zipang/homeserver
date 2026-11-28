@@ -271,6 +271,150 @@ pi --continue
 
 ---
 
+### 4. Local llama.cpp Provider (llama-swap)
+
+OpenCode on SKYLAB can use the local `llama-swap` instance as an
+OpenAI-compatible provider, in addition to the cloud providers. It is declared
+in the **user-global** config, so every project sees it without a NixOS rebuild:
+
+```text
+~/.config/opencode/opencode.json
+```
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "llama-swap": {
+      "name": "llama-swap (SKYLAB)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:9931/v1",
+        // llama-swap blocks up to healthCheckTimeout (300 s) while a cold
+        // model loads; stay above it or the first request times out.
+        "headerTimeout": 360000
+      },
+      "models": {
+        "qwen3.5-4b-3d-coder": {
+          "name": "Qwen3.5 4B 3D Coder (local)",
+          // Thinking mode wastes tokens on a 4B; disable it per request.
+          "body": { "chat_template_kwargs": { "enable_thinking": false } },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 32768, "output": 8192 }
+        },
+        "qwen3.5-2b": {
+          "name": "Qwen3.5 2B vision (local)",
+          "body": { "chat_template_kwargs": { "enable_thinking": false } },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 8192, "output": 4096 }
+        },
+        "minicpm-v-4.5": {
+          "name": "MiniCPM-V 4.5 8B OCR (local)",
+          "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 4096, "output": 2048 }
+        },
+        "paddleocr-vl-1.6": {
+          "name": "PaddleOCR-VL 1.6 (local)",
+          "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 4096, "output": 2048 }
+        },
+        "qwen2.5-vl-7b": {
+          "name": "Qwen2.5-VL 7B OCR (local)",
+          "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 4096, "output": 2048 }
+        },
+        "qwen3-vl-4b": {
+          "name": "Qwen3-VL 4B OCR (local)",
+          "capabilities": { "tools": false, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 4096, "output": 2048 }
+        }
+      }
+    }
+  }
+}
+```
+
+Only the **curated** fragments are exposed (see [llama-cpp](./llama-cpp.md)):
+same GGUF, but with explicit `--mmproj`, `--temp 0` and a deliberate GPU/CPU
+split. The `auto-*` fragments used to register a second, broken copy of each
+OCR model (two of them without a projector), so their source files are listed in
+`llama-swap.d/.llama-ignore` and the duplicate fragments were deleted.
+
+| `llama-swap/...` model | Context | Tools | Vision | Notes |
+| --- | --- | --- | --- | --- |
+| `qwen3.5-4b-3d-coder` | 32 768 | ✅ | ✅ | Best local coding model, ~33 tok/s |
+| `qwen3.5-2b` | 8 192 | ✅ | ✅ | Small/fast, ~65 tok/s |
+| `minicpm-v-4.5` | 4 096 | ❌ | ✅ | OCR FR/EN, CPU-only |
+| `paddleocr-vl-1.6` | 4 096 | ❌ | ✅ | OCR documents |
+| `qwen2.5-vl-7b` | 4 096 | ❌ | ✅ | OCR FR/EN, CPU-only |
+| `qwen3-vl-4b` | 4 096 | ❌ | ✅ | OCR FR/EN, GPU |
+
+Constraints to keep in mind:
+
+- **One model at a time** (4 GiB of VRAM, `globalTTL: 900`): two local models in
+  the same session (for example main agent + subagent, or OCR + coder) make
+  llama-swap unload/reload between calls. Pick a single local model per session.
+- The default OpenCode model is intentionally **not** changed; local models are
+  selected with `/models` or `--model`.
+- These are 2–4B models: fine for OCR, image questions and light coding tasks,
+  not a replacement for a cloud coding model.
+
+#### Selecting a local model
+
+```bash
+# List what OpenCode discovered
+opencode models | grep '^llama-swap/'
+
+# One-shot run
+opencode run --model llama-swap/qwen3.5-4b-3d-coder "Summarise this repo"
+
+# In the TUI: /models, then pick llama-swap/...
+```
+
+#### Verifying the provider
+
+```bash
+# llama-swap itself (6 curated models only)
+curl -s http://127.0.0.1:9931/v1/models | jq -r '.data[].id'
+
+# Config valid after an edit
+llama-swap --validate --config-dir /share/Skylab/LLMS/llama-swap.d
+
+# Auto-registration sees only the two non-curated models
+sudo systemctl start llama-scan.service
+journalctl -u llama-scan.service -n 20 --no-pager
+
+# Tool round-trip through OpenCode (reads a file)
+opencode run --model llama-swap/qwen3.5-4b-3d-coder \
+  "Read /etc/hostname using the read tool"
+```
+
+#### Removing auto-registered duplicates
+
+`llama-scan` matches curated fragments by **model ID**, and curated IDs
+(`minicpm-v-4.5`) differ from generated ones (`minicpm-v-4_5`), so deleting an
+`auto-*.yaml` alone is not enough: the timer recreates it within 2 minutes. The
+file must also be ignored:
+
+```text
+# /share/Skylab/LLMS/llama-swap.d/.llama-ignore
+MiniCPM-V-4_5-Q4_K_M.gguf
+PaddleOCR-VL-1.6-GGUF.gguf
+Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf
+Qwen3VL-4B-Instruct-Q4_K_M.gguf
+```
+
+```bash
+rm /share/Skylab/LLMS/llama-swap.d/auto-{minicpm-v-4_5,paddleocr-vl-1.6-gguf,qwen2.5-vl-7b-instruct,qwen3vl-4b-instruct}.yaml
+llama-swap --validate --config-dir /share/Skylab/LLMS/llama-swap.d
+```
+
+**Caveat:** an ignored GGUF is invisible to `llama-scan` forever. If its curated
+fragment is later deleted, the model disappears from llama-swap until you remove
+the line from `.llama-ignore` (or register it by hand).
+
+---
+
 ## Implementation Plan (Step-by-Step)
 
 1. **Step 1 — Update `flake.nix`** *(done)*:
