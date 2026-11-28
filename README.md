@@ -90,6 +90,7 @@ Specific services have a dedicated documentation to explain their configuration 
 * [Nextcloud](./docs/nextcloud.md)
 * [Jellyfin](./docs/jellyfin.md)
 * [llama.cpp](./docs/llama-cpp.md)
+* [stable-diffusion.cpp (image generation)](./docs/stable-diffusion.md)
 * [AV1 Converter Script](./docs/av1-converter.md)
 * [Copyparty File Sharing](./docs/copyparty.md)
 * [Qdrant Vector Database](./docs/qdrant.md)

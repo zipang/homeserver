@@ -42,6 +42,7 @@ in
     ../../modules/services/immich.nix
     ../../modules/services/jellyfin.nix
     ../../modules/services/llama-cpp.nix
+    ../../modules/services/stable-diffusion.nix
     # ../../modules/services/nextcloud.nix
     ../../modules/services/copyparty.nix
     ../../modules/services/qdrant.nix

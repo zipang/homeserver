@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+# sd-download — fetch model files into the shared image-model library used by
+# sd-server (stable-diffusion.cpp) and refresh its catalog.
+#
+# Usage:
+#   sd-download <repo> <file> [<file>...] [--to <category>] [--revision <rev>] [--force]
+#
+# Categories (SD-WebUI layout, scanned by sd-server --model-dir):
+#   checkpoints       single-file SD 1.x / SD 2.x / SDXL checkpoints  (default)
+#   diffusion_models  bare UNet/DiT weights (Flux, ...)
+#   text_encoders     CLIP-L, T5, Qwen3-VL ...
+#   tokenizers        tokenizer JSON shipped apart from the encoder
+#   vae               standalone VAE
+#   loras             LoRA / LyCORIS
+#
+# Examples:
+#   sd-download stable-diffusion-v1-5/stable-diffusion-v1-5 v1-5-pruned-emaonly.safetensors
+#   sd-download madebyollin/sdxl-vae-fp16-fix sdxl_vae.safetensors --to vae
+#
+# Overridable variables: SD_MODELS_DIR, SD_SERVER_URL, SD_OWNER, SD_GROUP.
+# The file lands in <models>/{category}/, owned by SD_OWNER, then the running
+# sd-server is asked to rescan its catalog (POST /sdcpp/v1/models/refresh).
+
+SD_MODELS_DIR="${SD_MODELS_DIR:-/share/Skylab/LLMS/images}"
+SD_SERVER_URL="${SD_SERVER_URL:-http://127.0.0.1:9932}"
+SD_OWNER="${SD_OWNER:-zipang}"
+SD_GROUP="${SD_GROUP:-users}"
+
+usage() {
+  sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+die() {
+  echo "❌ $*" >&2
+  exit 1
+}
+
+repo=""
+files=()
+category="checkpoints"
+revision=""
+force=false
+refresh=true
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --to) category="${2:?missing value}"; shift 2 ;;
+    --revision) revision="${2:?missing value}"; shift 2 ;;
+    --force) force=true; shift ;;
+    --no-refresh) refresh=false; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) die "unknown option: $1 (try --help)" ;;
+    *)
+      if [[ -z "$repo" ]]; then
+        repo="$1"
+      else
+        files+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+[[ -n "$repo" ]] || { usage; die "missing <repo>"; }
+[[ ${#files[@]} -gt 0 ]] || { usage; die "missing <file>"; }
+[[ -d "$SD_MODELS_DIR" ]] || die "$SD_MODELS_DIR does not exist (create it first, see docs/stable-diffusion.md)"
+
+dest_dir="$SD_MODELS_DIR/$category"
+[[ -d "$dest_dir" ]] || die "$dest_dir does not exist - valid categories: $(cd "$SD_MODELS_DIR" && echo */ | tr -d '/')"
+
+if [[ $EUID -ne 0 && ! -w "$dest_dir" ]]; then
+  die "$dest_dir is not writable by $(id -un) - run: sudo -u $SD_OWNER $0 $*"
+fi
+
+command -v curl >/dev/null 2>&1 || die "'curl' not found"
+command -v hf >/dev/null 2>&1 || die "'hf' not found - apply the NixOS configuration first"
+
+run_as=()
+if [[ $EUID -eq 0 ]] && id "$SD_OWNER" >/dev/null 2>&1; then
+  run_as=(sudo -u "$SD_OWNER")
+fi
+
+# `hf --local-dir` writes metadata and a temporary sibling, so download into a
+# staging directory and move the file into place afterwards.
+stage_dir="$SD_MODELS_DIR/.staging"
+if [[ $EUID -eq 0 ]]; then
+  install -d -o "$SD_OWNER" -g "$SD_GROUP" -m 2775 "$stage_dir"
+else
+  mkdir -p "$stage_dir"
+fi
+trap 'rm -rf "$stage_dir"' EXIT
+
+rev_args=()
+[[ -n "$revision" ]] && rev_args=(--revision "$revision")
+
+fetch() {
+  local file="$1"
+  local name
+  name="$(basename "$file")"
+  local target="$dest_dir/$name"
+  if [[ -f "$target" && $force == false ]]; then
+    echo "✅ Already present: $category/$name"
+    return 0
+  fi
+  echo "⬇️  Downloading $file (this can take a while)..."
+  "${run_as[@]}" hf download "$repo" "$file" \
+    --local-dir "$stage_dir" "${rev_args[@]}"
+  mv -f "$stage_dir/$file" "$target"
+  if [[ $EUID -eq 0 ]]; then
+    chown "$SD_OWNER:$SD_GROUP" "$target"
+  fi
+  chmod 0644 "$target"
+  echo "   → $target"
+}
+
+for file in "${files[@]}"; do
+  fetch "$file"
+done
+
+echo
+echo "✅ Files ready in $dest_dir"
+
+if [[ $refresh == true ]]; then
+  status="$(curl -fsS -X POST "$SD_SERVER_URL/sdcpp/v1/models/refresh" 2>/dev/null || true)"
+  if [[ -n "$status" ]]; then
+    echo "🔄 sd-server catalog refreshed: $status"
+  else
+    echo "⚠️  sd-server not reachable on $SD_SERVER_URL - it rescans on next start."
+  fi
+fi
+
+echo
+echo "Discover the file IDs with:"
+echo "  curl -s $SD_SERVER_URL/sdcpp/v1/model-files | jq -r '.files[] | \"\\(.category)\\t\\(.id)\"'"
+echo "Then load it — see docs/stable-diffusion.md#loading-and-switching-models"
